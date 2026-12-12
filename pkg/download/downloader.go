@@ -106,6 +106,7 @@ type Downloader struct {
 	backgroundCtx       context.Context
 	cancelBackground    context.CancelFunc
 	protocolJobs        *protocolScheduler
+	scheduler           *downloadScheduler
 	tempFiles           *tempfiles.Scope
 	webviewProfilesLock sync.Mutex
 	webviewProfiles     map[string]*extensionWebViewProfile
@@ -169,6 +170,7 @@ func NewDownloader(cfg *DownloaderConfig) *Downloader {
 
 		extensions: make([]*Extension, 0),
 	}
+	d.scheduler = newDownloadScheduler(d, time.Now)
 
 	zerolog.ErrorStackMarshaler = pkgerrors.MarshalStack
 	d.Logger = logger.NewLogger(cfg.ProductionMode, filepath.Join(cfg.StorageDir, "logs", "core.log"))
@@ -426,6 +428,9 @@ func (d *Downloader) Setup() error {
 		}
 	}()
 	d.protocolJobs.start()
+	if d.scheduler != nil {
+		d.scheduler.start()
+	}
 	return nil
 }
 
@@ -1303,6 +1308,9 @@ func (d *Downloader) ContinueBatch(filter *TaskFilter) (err error) {
 // ready to accept connections. Continue(nil) intentionally preserves the same
 // continue-all semantics exposed by the API, including retrying failed tasks.
 func (d *Downloader) ContinueOnStartup() error {
+	if d.shouldDeferScheduledTasks() {
+		return nil
+	}
 	if !d.cfg.DownloaderStoreConfig.AutoStartTasks {
 		return nil
 	}
@@ -1718,6 +1726,9 @@ func (d *Downloader) Close() error {
 	if d.protocolJobs != nil {
 		d.protocolJobs.close()
 	}
+	if d.scheduler != nil {
+		d.scheduler.close()
+	}
 	d.webviewProxyLock.Lock()
 	if d.webviewProxy != nil {
 		_ = d.webviewProxy.Close()
@@ -1909,6 +1920,19 @@ func (d *Downloader) PutConfig(v *base.DownloaderStoreConfig) error {
 		d.configLock.Unlock()
 		return err
 	}
+	if next.Schedule == nil {
+		if d.cfg != nil && d.cfg.DownloaderStoreConfig != nil && d.cfg.Schedule != nil {
+			next.Schedule = util.DeepClone(d.cfg.Schedule)
+		} else {
+			next.Schedule = base.DefaultScheduleConfig()
+		}
+	} else {
+		next.Schedule.Normalize()
+		if err := next.Schedule.Validate(); err != nil {
+			d.configLock.Unlock()
+			return err
+		}
+	}
 	if next.ProtocolConfig == nil {
 		next.ProtocolConfig = map[string]any{}
 	}
@@ -1949,6 +1973,9 @@ func (d *Downloader) PutConfig(v *base.DownloaderStoreConfig) error {
 		for _, name := range changedProtocols {
 			d.protocolJobs.changed(name)
 		}
+	}
+	if d.scheduler != nil {
+		d.scheduler.reconfigure()
 	}
 	return nil
 }
@@ -2396,6 +2423,7 @@ func (d *Downloader) doCreate(f fetcher.Fetcher, opts *base.Options, groupID str
 			d.releaseBlobTask(task)
 		}
 	}()
+	deferSchedule := d.shouldDeferScheduledTasks()
 	func() {
 		d.lock.Lock()
 		defer d.lock.Unlock()
@@ -2407,11 +2435,17 @@ func (d *Downloader) doCreate(f fetcher.Fetcher, opts *base.Options, groupID str
 				return
 			}
 		}
+		if deferSchedule {
+			task.Status = base.DownloadStatusPause
+		}
 		if err = d.putTaskRecord(task, task.clone()); err != nil {
 			return
 		}
 		taskId = task.ID
 		d.tasks = append(d.tasks, task)
+		if deferSchedule {
+			return
+		}
 
 		remainRunningCount := d.remainRunningCount()
 		if remainRunningCount == 0 {

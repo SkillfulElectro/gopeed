@@ -231,6 +231,7 @@ type DownloaderStoreConfig struct {
 	API                        *APIServerConfig       `json:"api"`                        // API is the optional REST server configuration
 	AutoStartTasks             bool                   `json:"autoStartTasks"`             // AutoStartTasks continues all unfinished tasks when the backend starts
 	AutoDeleteMissingFileTasks bool                   `json:"autoDeleteMissingFileTasks"` // AutoDeleteMissingFileTasks enables automatic deletion of tasks with missing files
+	Schedule                   *ScheduleConfig        `json:"schedule"`                   // Schedule configures automatic download start/stop time windows
 }
 
 func (cfg *DownloaderStoreConfig) Init() *DownloaderStoreConfig {
@@ -263,6 +264,9 @@ func (cfg *DownloaderStoreConfig) Init() *DownloaderStoreConfig {
 			AutoExtract:        false,
 			DeleteAfterExtract: false,
 		}
+	}
+	if cfg.Schedule == nil {
+		cfg.Schedule = DefaultScheduleConfig()
 	}
 	// Seed the built-in categories for deployments that never run the flutter
 	// startup flow, e.g. headless api servers.
@@ -385,6 +389,9 @@ func (cfg *DownloaderStoreConfig) Merge(beforeCfg *DownloaderStoreConfig) *Downl
 	}
 	if cfg.API == nil {
 		cfg.API = beforeCfg.API
+	}
+	if cfg.Schedule == nil {
+		cfg.Schedule = beforeCfg.Schedule
 	}
 	return cfg
 }

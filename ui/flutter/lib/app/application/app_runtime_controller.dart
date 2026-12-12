@@ -20,6 +20,7 @@ import '../../util/analytics.dart';
 import '../../util/package_info.dart';
 import '../../util/util.dart';
 import '../rpc/webview_rpc_service.dart';
+import 'android_download_schedule.dart';
 import 'android_foreground_service.dart';
 import 'location_keep_alive.dart';
 import 'continued_processing.dart';
@@ -92,6 +93,7 @@ class AppRuntimeController extends AsyncNotifier<AppRuntimeState> {
         startupError: current.startupError,
       ),
     );
+    unawaited(AndroidDownloadSchedule.syncConfig(config.schedule));
   }
 
   void replaceDownloaderConfig(DownloaderConfig config) {
@@ -108,6 +110,7 @@ class AppRuntimeController extends AsyncNotifier<AppRuntimeState> {
     );
     unawaited(LocationKeepAliveCoordinator.instance.reconcile(enabled: config.extra.backgroundLocationKeepAlive));
     unawaited(ContinuedProcessing.setEnabled(config.extra.backgroundContinuedProcessing));
+    unawaited(AndroidDownloadSchedule.syncConfig(config.schedule));
   }
 
   Future<AppRuntimeState> _init() async {
@@ -172,6 +175,7 @@ class AppRuntimeController extends AsyncNotifier<AppRuntimeState> {
         ..apiToken = config.api.token;
     }
     unawaited(_initAndroidForegroundService(appLocalizationsFor(config.extra.locale)));
+    unawaited(AndroidDownloadSchedule.syncConfig(config.schedule));
     await _initAnalytics(config);
 
     final result = AppRuntimeState(

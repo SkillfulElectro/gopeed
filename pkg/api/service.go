@@ -78,6 +78,7 @@ func NewService(downloader *download.Downloader) (*Service, error) {
 		newRoute(http.MethodGet, "/api/v1/extensions/{identity}/update", service.updateCheckExtension),
 		newRoute(http.MethodPost, "/api/v1/extensions/{identity}/update", service.updateExtension),
 		newRoute(http.MethodPost, "/api/v1/webhook/test", service.testWebhook),
+		newRoute(http.MethodPost, "/api/v1/schedule/sync", service.syncSchedule),
 	}
 	if err := validateRoutes(service.routes); err != nil {
 		return nil, err
@@ -432,6 +433,25 @@ func (s *Service) updateCheckExtension(ctx *Context) *Response {
 
 func (s *Service) updateExtension(ctx *Context) *Response {
 	if err := s.Downloader.UpgradeExtension(ctx.PathParam("identity")); err != nil {
+		return newErrorResponse(err.Error())
+	}
+	return newNilResponse()
+}
+
+func (s *Service) syncSchedule(ctx *Context) *Response {
+	var body struct {
+		Trigger string `json:"trigger"`
+	}
+	if len(bytes.TrimSpace(ctx.Body)) > 0 {
+		if response := decodeRequest(ctx.Body, &body); response != nil {
+			return response
+		}
+	}
+	trigger := body.Trigger
+	if trigger == "" {
+		trigger = ctx.Query.Get("trigger")
+	}
+	if err := s.Downloader.SyncSchedule(trigger); err != nil {
 		return newErrorResponse(err.Error())
 	}
 	return newNilResponse()

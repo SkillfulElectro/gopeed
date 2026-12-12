@@ -39,6 +39,7 @@ import '../../../home/presentation/widgets/primary_rail.dart';
 import '../../application/settings_controller.dart';
 import '../widgets/app_update_dialog.dart';
 import '../widgets/download_categories_setting.dart';
+import '../widgets/download_schedule_setting.dart';
 import '../widgets/mcp_agent_setup.dart';
 import '../widgets/settings_language_select.dart';
 import '../widgets/settings_startup_window_select.dart';
@@ -556,6 +557,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       value: config.autoDeleteMissingFileTasks,
                       onChanged: (value) => _mutateConfig((next) => next.autoDeleteMissingFileTasks = value),
                     ),
+                  ),
+                ],
+              ),
+            ),
+            _SettingsBlock(
+              key: const ValueKey('settings-schedule-block'),
+              title: context.l10n.downloadSchedule,
+              child: _SettingsGroup(
+                children: [
+                  DownloadScheduleSection(
+                    schedule: config.schedule,
+                    onChanged: (nextSchedule) => _mutateConfig((next) => next.schedule = nextSchedule),
                   ),
                 ],
               ),

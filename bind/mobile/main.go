@@ -31,6 +31,10 @@ func Stop() {
 	nativebridge.Stop()
 }
 
+func SyncSchedule(trigger string) error {
+	return rest.SyncSchedule(trigger)
+}
+
 func GetAPIServerState() string {
 	return apiServerResult(rest.GetAPIServerState())
 }

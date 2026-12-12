@@ -16,6 +16,7 @@ class DownloaderConfig {
   AutoTorrentConfig autoTorrent = AutoTorrentConfig();
   ArchiveConfig archive = ArchiveConfig();
   ApiServerConfig api = ApiServerConfig();
+  ScheduleConfig schedule = ScheduleConfig();
   bool autoStartTasks;
   bool autoDeleteMissingFileTasks;
   List<DownloadCategory> categories;
@@ -526,4 +527,128 @@ class ArchiveConfig {
       json == null ? ArchiveConfig() : _$ArchiveConfigFromJson(json);
 
   Map<String, dynamic> toJson() => _$ArchiveConfigToJson(this);
+}
+
+
+@JsonSerializable()
+class ScheduleConfig {
+  static const defaultStartTime = '23:00';
+  static const defaultStopTime = '06:00';
+  static const allDays = <int>[0, 1, 2, 3, 4, 5, 6];
+
+  bool enable;
+  String startTime;
+  String stopTime;
+  List<int> days;
+
+  ScheduleConfig({
+    this.enable = false,
+    this.startTime = defaultStartTime,
+    this.stopTime = defaultStopTime,
+    List<int>? days,
+  }) : days = List<int>.from(days ?? allDays);
+
+  ScheduleConfig copy() => ScheduleConfig(
+    enable: enable,
+    startTime: startTime,
+    stopTime: stopTime,
+    days: days,
+  );
+
+  void normalize() {
+    if (parseScheduleClockMinutes(startTime) == null) {
+      startTime = defaultStartTime;
+    } else {
+      final parsed = parseScheduleClockMinutes(startTime)!;
+      startTime = formatScheduleClock24h(parsed ~/ 60, parsed % 60);
+    }
+    if (parseScheduleClockMinutes(stopTime) == null) {
+      stopTime = defaultStopTime;
+    } else {
+      final parsed = parseScheduleClockMinutes(stopTime)!;
+      stopTime = formatScheduleClock24h(parsed ~/ 60, parsed % 60);
+    }
+    final normalizedDays = days.where((day) => day >= 0 && day <= 6).toSet().toList()..sort();
+    days = normalizedDays.isEmpty ? List<int>.from(allDays) : normalizedDays;
+  }
+
+  bool get isOvernight => isOvernightSchedule(startTime, stopTime);
+
+  bool get isValidWindow => isValidScheduleWindow(startTime, stopTime);
+
+  bool isWithinWindow(DateTime now) => isWithinScheduleWindow(
+    now: now,
+    enable: enable,
+    startTime: startTime,
+    stopTime: stopTime,
+    days: days,
+  );
+
+  factory ScheduleConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return ScheduleConfig();
+    return _$ScheduleConfigFromJson(json)..normalize();
+  }
+
+  Map<String, dynamic> toJson() => _$ScheduleConfigToJson(this);
+}
+
+int? parseScheduleClockMinutes(String value) {
+  final parts = value.trim().split(':');
+  if (parts.length != 2) return null;
+  final hour = int.tryParse(parts[0]);
+  final minute = int.tryParse(parts[1]);
+  if (hour == null || minute == null || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+  return hour * 60 + minute;
+}
+
+String formatScheduleClock24h(int hour, int minute) =>
+    '${hour.clamp(0, 23).toString().padLeft(2, '0')}:${minute.clamp(0, 59).toString().padLeft(2, '0')}';
+
+bool isOvernightSchedule(String startTime, String stopTime) {
+  final start = parseScheduleClockMinutes(startTime);
+  final stop = parseScheduleClockMinutes(stopTime);
+  if (start == null || stop == null) return false;
+  return stop < start;
+}
+
+bool isValidScheduleWindow(String startTime, String stopTime) {
+  final start = parseScheduleClockMinutes(startTime);
+  final stop = parseScheduleClockMinutes(stopTime);
+  return start != null && stop != null && start != stop;
+}
+
+bool isWithinScheduleWindow({
+  required DateTime now,
+  bool enable = true,
+  required String startTime,
+  required String stopTime,
+  List<int> days = ScheduleConfig.allDays,
+}) {
+  if (!enable) return true;
+  final start = parseScheduleClockMinutes(startTime);
+  final stop = parseScheduleClockMinutes(stopTime);
+  if (start == null || stop == null || start == stop) return true;
+
+  final activeDays = days.where((d) => d >= 0 && d <= 6).toSet();
+  final effectiveDays = activeDays.isEmpty ? ScheduleConfig.allDays.toSet() : activeDays;
+
+  // Dart DateTime.weekday is 1 (Mon)..7 (Sun); map to 0 (Sun)..6 (Sat) to match Go/Android.
+  final today = now.weekday % 7;
+  final yesterday = (today + 6) % 7;
+  final minuteOfDay = now.hour * 60 + now.minute;
+
+  if (start < stop) {
+    return effectiveDays.contains(today) && minuteOfDay >= start && minuteOfDay < stop;
+  }
+
+  // Overnight window: [start, 24:00) on selected day, or [00:00, stop) from previous selected day.
+  if (effectiveDays.contains(today) && minuteOfDay >= start) {
+    return true;
+  }
+  if (effectiveDays.contains(yesterday) && minuteOfDay < stop) {
+    return true;
+  }
+  return false;
 }

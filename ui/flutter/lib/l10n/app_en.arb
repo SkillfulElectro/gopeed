@@ -731,5 +731,34 @@
     }
   },
   "runInBackground": "Background",
-  "downloadBackgroundHint": "Closing this window keeps the download running."
+  "downloadBackgroundHint": "Closing this window keeps the download running.",
+  "downloadSchedule": "Download schedule",
+  "downloadScheduleEnable": "Schedule downloads",
+  "downloadScheduleDescription": "Automatically start and pause downloads during a daily time window.",
+  "downloadScheduleStartTime": "Start time",
+  "downloadScheduleStopTime": "Stop time",
+  "downloadScheduleNextDay": "next day",
+  "downloadScheduleDays": "Active days",
+  "downloadScheduleDaySun": "Sun",
+  "downloadScheduleDayMon": "Mon",
+  "downloadScheduleDayTue": "Tue",
+  "downloadScheduleDayWed": "Wed",
+  "downloadScheduleDayThu": "Thu",
+  "downloadScheduleDayFri": "Fri",
+  "downloadScheduleDaySat": "Sat",
+  "downloadScheduleSameTimeError": "Start time and stop time cannot be the same.",
+  "downloadScheduleWindowSummary": "Active download window: {start} – {stop}",
+  "@downloadScheduleWindowSummary": {
+    "placeholders": {
+      "start": {
+        "type": "String"
+      },
+      "stop": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadScheduleAndroidReliabilityHint": "For reliable background triggers in Doze mode, allow exact alarms and unrestricted battery usage.",
+  "downloadScheduleGrantExactAlarm": "Allow exact alarms",
+  "downloadScheduleIgnoreBatteryOptimization": "Battery settings"
 }

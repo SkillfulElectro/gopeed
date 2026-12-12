@@ -27,7 +27,8 @@ DownloaderConfig _$DownloaderConfigFromJson(Map<String, dynamic> json) =>
       ..script = ScriptConfig.fromJson(json['script'] as Map<String, dynamic>?)
       ..autoTorrent = AutoTorrentConfig.fromJson(json['autoTorrent'] as Map<String, dynamic>?)
       ..archive = ArchiveConfig.fromJson(json['archive'] as Map<String, dynamic>?)
-      ..api = ApiServerConfig.fromJson(json['api'] as Map<String, dynamic>?);
+      ..api = ApiServerConfig.fromJson(json['api'] as Map<String, dynamic>?)
+      ..schedule = ScheduleConfig.fromJson(json['schedule'] as Map<String, dynamic>?);
 
 Map<String, dynamic> _$DownloaderConfigToJson(DownloaderConfig instance) => <String, dynamic>{
   'downloadDir': instance.downloadDir,
@@ -41,6 +42,7 @@ Map<String, dynamic> _$DownloaderConfigToJson(DownloaderConfig instance) => <Str
   'autoTorrent': instance.autoTorrent.toJson(),
   'archive': instance.archive.toJson(),
   'api': instance.api.toJson(),
+  'schedule': instance.schedule.toJson(),
   'autoStartTasks': instance.autoStartTasks,
   'autoDeleteMissingFileTasks': instance.autoDeleteMissingFileTasks,
   'categories': instance.categories.map((e) => e.toJson()).toList(),
@@ -352,4 +354,19 @@ ArchiveConfig _$ArchiveConfigFromJson(Map<String, dynamic> json) => ArchiveConfi
 Map<String, dynamic> _$ArchiveConfigToJson(ArchiveConfig instance) => <String, dynamic>{
   'autoExtract': instance.autoExtract,
   'deleteAfterExtract': instance.deleteAfterExtract,
+};
+
+
+ScheduleConfig _$ScheduleConfigFromJson(Map<String, dynamic> json) => ScheduleConfig(
+  enable: json['enable'] as bool? ?? false,
+  startTime: json['startTime'] as String? ?? ScheduleConfig.defaultStartTime,
+  stopTime: json['stopTime'] as String? ?? ScheduleConfig.defaultStopTime,
+  days: (json['days'] as List<dynamic>?)?.map((e) => (e as num).toInt()).toList(),
+);
+
+Map<String, dynamic> _$ScheduleConfigToJson(ScheduleConfig instance) => <String, dynamic>{
+  'enable': instance.enable,
+  'startTime': instance.startTime,
+  'stopTime': instance.stopTime,
+  'days': instance.days,
 };

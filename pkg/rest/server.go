@@ -164,6 +164,17 @@ func Stop() {
 	apiServer = &apiServerManager{}
 }
 
+func SyncSchedule(trigger string) error {
+	runtimeMu.RLock()
+	d := Downloader
+	service := APIService
+	runtimeMu.RUnlock()
+	if service == nil || d == nil {
+		return errors.New("downloader is not initialized")
+	}
+	return d.SyncSchedule(trigger)
+}
+
 func BuildServer(startCfg *model.StartConfig) (*http.Server, net.Listener, error) {
 	return buildServer(startCfg, true)
 }

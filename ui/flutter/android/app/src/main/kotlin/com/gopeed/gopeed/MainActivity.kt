@@ -24,7 +24,9 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "start" -> {
                     try {
-                        result.success(Libgopeed.start(call.argument<String>("cfg")))
+                        val cfg = call.argument<String>("cfg")
+                        DownloadScheduleManager.saveStartConfig(applicationContext, cfg)
+                        result.success(Libgopeed.start(cfg))
                     } catch (error: Exception) {
                         result.error("ERROR", error.message, null)
                     }
@@ -82,9 +84,43 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        val scheduleChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            SCHEDULE_CHANNEL,
+        )
+        scheduleChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "syncConfig" -> {
+                    val enable = call.argument<Boolean>("enable") ?: false
+                    val startTime = call.argument<String>("startTime") ?: "23:00"
+                    val stopTime = call.argument<String>("stopTime") ?: "06:00"
+                    val days = (call.argument<List<Number>>("days") ?: emptyList()).map { it.toInt() }
+                    DownloadScheduleManager.saveScheduleConfig(
+                        applicationContext,
+                        enable = enable,
+                        startTime = startTime,
+                        stopTime = stopTime,
+                        days = days,
+                    )
+                    result.success(null)
+                }
+                "getAndroidStatus" -> {
+                    result.success(DownloadScheduleManager.getAndroidStatus(applicationContext))
+                }
+                "openExactAlarmSettings" -> {
+                    result.success(DownloadScheduleManager.openExactAlarmSettings(this))
+                }
+                "openBatteryOptimizationSettings" -> {
+                    result.success(DownloadScheduleManager.openBatteryOptimizationSettings(this))
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private companion object {
         const val LIBGOPEED_CHANNEL = "gopeed.com/libgopeed"
+        const val SCHEDULE_CHANNEL = "gopeed/schedule"
     }
 }
