@@ -119,6 +119,10 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
         <service
+            android:name=".ScheduleDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
             android:name=".ScheduleJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />

@@ -17,7 +17,8 @@ const (
 	// ScheduleTriggerReconcile is passed on clock/timezone changes or manual sync.
 	ScheduleTriggerReconcile = "reconcile"
 
-	maxScheduleTimerStep = time.Minute
+	maxScheduleTimerStep     = time.Minute
+	scheduleTriggerTolerance = 15 * time.Second
 )
 
 type downloadScheduler struct {
@@ -224,12 +225,14 @@ func (d *Downloader) SyncSchedule(trigger string) error {
 	inWindow := cfg.IsWithinWindow(now)
 	switch trigger {
 	case ScheduleTriggerStart:
-		if inWindow {
+		// Tolerate slightly early alarm delivery right before the start boundary.
+		if inWindow || cfg.IsWithinWindow(now.Add(scheduleTriggerTolerance)) {
 			return d.startScheduledTasks()
 		}
 		return d.pauseRunningTasks()
 	case ScheduleTriggerStop:
-		if !inWindow {
+		// Tolerate slightly early alarm delivery right before the stop boundary.
+		if !inWindow || !cfg.IsWithinWindow(now.Add(scheduleTriggerTolerance)) {
 			return d.pauseRunningTasks()
 		}
 		return d.startScheduledTasks()
@@ -274,12 +277,14 @@ func (d *Downloader) startScheduledTasks() error {
 			}
 		}
 	}()
+	var errs []error
 	for _, task := range continuedTasks {
 		if err := d.doStart(task); err != nil {
-			return err
+			d.Logger.Warn().Err(err).Str("taskId", task.ID).Msg("scheduled download start failed for task")
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (d *Downloader) pauseRunningTasks() error {
@@ -290,10 +295,12 @@ func (d *Downloader) pauseRunningTasks() error {
 		d.waitTasks = d.waitTasks[:0]
 		tasks = append([]*Task(nil), d.tasks...)
 	}()
+	var errs []error
 	for _, task := range tasks {
 		if err := d.doPause(task); err != nil {
-			return err
+			d.Logger.Warn().Err(err).Str("taskId", task.ID).Msg("scheduled download pause failed for task")
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

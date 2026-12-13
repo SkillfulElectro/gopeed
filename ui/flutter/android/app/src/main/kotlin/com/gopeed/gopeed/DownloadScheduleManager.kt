@@ -66,6 +66,9 @@ object DownloadScheduleManager {
             .putString(KEY_STOP_TIME, stopTime.ifBlank { "06:00" })
             .putString(KEY_DAYS, normalizedDays.toString())
             .commit()
+        if (!enable) {
+            ScheduleDownloadService.stop(context.applicationContext)
+        }
         scheduleNext(context.applicationContext)
     }
 
@@ -193,7 +196,12 @@ object DownloadScheduleManager {
         try {
             ensureLibgopeedStartedAndSync(appContext, trigger)
         } finally {
-            scheduleNext(appContext)
+            val nextNow = if (trigger == TRIGGER_START || trigger == TRIGGER_STOP) {
+                System.currentTimeMillis() + 15_000L
+            } else {
+                System.currentTimeMillis()
+            }
+            scheduleNext(appContext, nextNow)
         }
     }
 

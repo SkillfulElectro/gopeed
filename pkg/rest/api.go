@@ -405,23 +405,3 @@ func TestWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-
-func SyncSchedule(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Trigger string `json:"trigger"`
-	}
-	if r.Body != nil && r.ContentLength > 0 {
-		if !ReadJson(r, w, &req) {
-			return
-		}
-	}
-	trigger := req.Trigger
-	if trigger == "" {
-		trigger = r.URL.Query().Get("trigger")
-	}
-	if err := Downloader.SyncSchedule(trigger); err != nil {
-		WriteJson(w, model.NewErrorResult(err.Error()))
-		return
-	}
-	WriteJson(w, model.NewNilResult())
-}

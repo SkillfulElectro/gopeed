@@ -12,6 +12,15 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
         val trigger = intent.getStringExtra(DownloadScheduleManager.EXTRA_TRIGGER)
             ?: DownloadScheduleManager.TRIGGER_RECONCILE
 
+        if (trigger == DownloadScheduleManager.TRIGGER_START) {
+            try {
+                ScheduleDownloadService.start(appContext, trigger)
+                return
+            } catch (_: Exception) {
+                // Fall back to executing inside the receiver if Android blocks FGS start.
+            }
+        }
+
         val pendingResult = goAsync()
         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val wakeLock = powerManager?.newWakeLock(
@@ -25,8 +34,8 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
         DownloadScheduleManager.runAsync {
             try {
                 DownloadScheduleManager.executeScheduleTrigger(appContext, trigger)
-                if (trigger == DownloadScheduleManager.TRIGGER_START) {
-                    DownloadScheduleManager.enqueueJob(appContext, trigger)
+                if (trigger == DownloadScheduleManager.TRIGGER_STOP) {
+                    ScheduleDownloadService.stop(appContext)
                 }
             } finally {
                 try {

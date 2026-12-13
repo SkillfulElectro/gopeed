@@ -230,15 +230,9 @@ func TestDownloader_ScheduleTransitionFiresOnBoundaryAndIgnoresErroredTasks(t *t
 	}
 	defer downloader.Clear()
 
-	var mu sync.Mutex
-	// 10ms before 23:00:00 transition.
-	clock := time.Date(2026, 5, 4, 22, 59, 59, 980_000_000, time.UTC)
-	realStart := time.Now()
-	downloader.scheduler.setNow(func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return clock.Add(time.Since(realStart))
-	})
+	// Start with a frozen clock safely outside the window while creating tasks on BoltDB.
+	frozen := time.Date(2026, 5, 4, 22, 59, 0, 0, time.UTC)
+	downloader.scheduler.setNow(func() time.Time { return frozen })
 
 	cfg, err := downloader.GetConfig()
 	if err != nil {
@@ -269,6 +263,17 @@ func TestDownloader_ScheduleTransitionFiresOnBoundaryAndIgnoresErroredTasks(t *t
 	erroredTask.statusLock.Unlock()
 
 	pausedTask := downloader.GetTask(pausedID)
+	if got := downloader.taskStatus(pausedTask); got != base.DownloadStatusPause {
+		t.Fatalf("expected task to start paused before boundary, got %s", got)
+	}
+
+	// Now advance the clock to 50ms before the 23:00:00 transition.
+	nearBoundary := time.Date(2026, 5, 4, 22, 59, 59, 950_000_000, time.UTC)
+	realStart := time.Now()
+	downloader.scheduler.setNow(func() time.Time {
+		return nearBoundary.Add(time.Since(realStart))
+	})
+
 	waitUntil(t, 2*time.Second, func() bool {
 		return downloader.taskStatus(pausedTask) == base.DownloadStatusRunning
 	}, "expected background scheduler to start paused task at 23:00 boundary")
@@ -276,4 +281,69 @@ func TestDownloader_ScheduleTransitionFiresOnBoundaryAndIgnoresErroredTasks(t *t
 	if got := downloader.taskStatus(erroredTask); got != base.DownloadStatusError {
 		t.Fatalf("expected errored task to remain error, got %s", got)
 	}
+}
+
+func TestDownloader_ScheduleSyncHandlesSlightlyEarlyAlarm(t *testing.T) {
+	manager := &generationTestManager{holdOpen: true}
+	downloader := NewDownloader(&DownloaderConfig{
+		FetchManagers: []fetcher.FetcherManager{manager},
+		Storage:       NewBoltStorage(t.TempDir()),
+	})
+	if err := downloader.Setup(); err != nil {
+		t.Fatal(err)
+	}
+	defer downloader.Clear()
+
+	var mu sync.Mutex
+	clock := time.Date(2026, 5, 4, 12, 0, 0, 0, time.UTC)
+	downloader.scheduler.setNow(func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return clock
+	})
+
+	cfg, err := downloader.GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Schedule = &base.ScheduleConfig{
+		Enable:    true,
+		StartTime: "23:00",
+		StopTime:  "06:00",
+		Days:      []int{0, 1, 2, 3, 4, 5, 6},
+	}
+	if err := downloader.PutConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	taskID, err := downloader.CreateDirect(&base.Request{URL: "generation://early-alarm"}, &base.Options{
+		Path: t.TempDir(),
+		Name: "early.bin",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := downloader.GetTask(taskID)
+
+	// Start alarm delivered 500ms early (22:59:59.500) must still start the task.
+	mu.Lock()
+	clock = time.Date(2026, 5, 4, 22, 59, 59, 500_000_000, time.UTC)
+	mu.Unlock()
+	if err := downloader.SyncSchedule(ScheduleTriggerStart); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return downloader.taskStatus(task) == base.DownloadStatusRunning
+	}, "expected slightly early start alarm to start task")
+
+	// Stop alarm delivered 500ms early (05:59:59.500) must still pause the task.
+	mu.Lock()
+	clock = time.Date(2026, 5, 5, 5, 59, 59, 500_000_000, time.UTC)
+	mu.Unlock()
+	if err := downloader.SyncSchedule(ScheduleTriggerStop); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, func() bool {
+		return downloader.taskStatus(task) == base.DownloadStatusPause
+	}, "expected slightly early stop alarm to pause task")
 }
