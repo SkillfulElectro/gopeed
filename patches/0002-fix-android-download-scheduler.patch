@@ -1,0 +1,413 @@
+diff --git a/pkg/download/schedule.go b/pkg/download/schedule.go
+index eeec13d..77b70d5 100644
+--- a/pkg/download/schedule.go
++++ b/pkg/download/schedule.go
+@@ -17,7 +17,8 @@ const (
+ 	// ScheduleTriggerReconcile is passed on clock/timezone changes or manual sync.
+ 	ScheduleTriggerReconcile = "reconcile"
+ 
+-	maxScheduleTimerStep = time.Minute
++	maxScheduleTimerStep     = time.Minute
++	scheduleTriggerTolerance = 15 * time.Second
+ )
+ 
+ type downloadScheduler struct {
+@@ -224,12 +225,14 @@ func (d *Downloader) SyncSchedule(trigger string) error {
+ 	inWindow := cfg.IsWithinWindow(now)
+ 	switch trigger {
+ 	case ScheduleTriggerStart:
+-		if inWindow {
++		// Tolerate slightly early alarm delivery right before the start boundary.
++		if inWindow || cfg.IsWithinWindow(now.Add(scheduleTriggerTolerance)) {
+ 			return d.startScheduledTasks()
+ 		}
+ 		return d.pauseRunningTasks()
+ 	case ScheduleTriggerStop:
+-		if !inWindow {
++		// Tolerate slightly early alarm delivery right before the stop boundary.
++		if !inWindow || !cfg.IsWithinWindow(now.Add(scheduleTriggerTolerance)) {
+ 			return d.pauseRunningTasks()
+ 		}
+ 		return d.startScheduledTasks()
+@@ -274,12 +277,14 @@ func (d *Downloader) startScheduledTasks() error {
+ 			}
+ 		}
+ 	}()
++	var errs []error
+ 	for _, task := range continuedTasks {
+ 		if err := d.doStart(task); err != nil {
+-			return err
++			d.Logger.Warn().Err(err).Str("taskId", task.ID).Msg("scheduled download start failed for task")
++			errs = append(errs, err)
+ 		}
+ 	}
+-	return nil
++	return errors.Join(errs...)
+ }
+ 
+ func (d *Downloader) pauseRunningTasks() error {
+@@ -290,10 +295,12 @@ func (d *Downloader) pauseRunningTasks() error {
+ 		d.waitTasks = d.waitTasks[:0]
+ 		tasks = append([]*Task(nil), d.tasks...)
+ 	}()
++	var errs []error
+ 	for _, task := range tasks {
+ 		if err := d.doPause(task); err != nil {
+-			return err
++			d.Logger.Warn().Err(err).Str("taskId", task.ID).Msg("scheduled download pause failed for task")
++			errs = append(errs, err)
+ 		}
+ 	}
+-	return nil
++	return errors.Join(errs...)
+ }
+diff --git a/pkg/download/schedule_test.go b/pkg/download/schedule_test.go
+index 76ee756..9b6ec8c 100644
+--- a/pkg/download/schedule_test.go
++++ b/pkg/download/schedule_test.go
+@@ -230,15 +230,9 @@ func TestDownloader_ScheduleTransitionFiresOnBoundaryAndIgnoresErroredTasks(t *t
+ 	}
+ 	defer downloader.Clear()
+ 
+-	var mu sync.Mutex
+-	// 10ms before 23:00:00 transition.
+-	clock := time.Date(2026, 5, 4, 22, 59, 59, 980_000_000, time.UTC)
+-	realStart := time.Now()
+-	downloader.scheduler.setNow(func() time.Time {
+-		mu.Lock()
+-		defer mu.Unlock()
+-		return clock.Add(time.Since(realStart))
+-	})
++	// Start with a frozen clock safely outside the window while creating tasks on BoltDB.
++	frozen := time.Date(2026, 5, 4, 22, 59, 0, 0, time.UTC)
++	downloader.scheduler.setNow(func() time.Time { return frozen })
+ 
+ 	cfg, err := downloader.GetConfig()
+ 	if err != nil {
+@@ -269,6 +263,17 @@ func TestDownloader_ScheduleTransitionFiresOnBoundaryAndIgnoresErroredTasks(t *t
+ 	erroredTask.statusLock.Unlock()
+ 
+ 	pausedTask := downloader.GetTask(pausedID)
++	if got := downloader.taskStatus(pausedTask); got != base.DownloadStatusPause {
++		t.Fatalf("expected task to start paused before boundary, got %s", got)
++	}
++
++	// Now advance the clock to 50ms before the 23:00:00 transition.
++	nearBoundary := time.Date(2026, 5, 4, 22, 59, 59, 950_000_000, time.UTC)
++	realStart := time.Now()
++	downloader.scheduler.setNow(func() time.Time {
++		return nearBoundary.Add(time.Since(realStart))
++	})
++
+ 	waitUntil(t, 2*time.Second, func() bool {
+ 		return downloader.taskStatus(pausedTask) == base.DownloadStatusRunning
+ 	}, "expected background scheduler to start paused task at 23:00 boundary")
+@@ -277,3 +282,68 @@ func TestDownloader_ScheduleTransitionFiresOnBoundaryAndIgnoresErroredTasks(t *t
+ 		t.Fatalf("expected errored task to remain error, got %s", got)
+ 	}
+ }
++
++func TestDownloader_ScheduleSyncHandlesSlightlyEarlyAlarm(t *testing.T) {
++	manager := &generationTestManager{holdOpen: true}
++	downloader := NewDownloader(&DownloaderConfig{
++		FetchManagers: []fetcher.FetcherManager{manager},
++		Storage:       NewBoltStorage(t.TempDir()),
++	})
++	if err := downloader.Setup(); err != nil {
++		t.Fatal(err)
++	}
++	defer downloader.Clear()
++
++	var mu sync.Mutex
++	clock := time.Date(2026, 5, 4, 12, 0, 0, 0, time.UTC)
++	downloader.scheduler.setNow(func() time.Time {
++		mu.Lock()
++		defer mu.Unlock()
++		return clock
++	})
++
++	cfg, err := downloader.GetConfig()
++	if err != nil {
++		t.Fatal(err)
++	}
++	cfg.Schedule = &base.ScheduleConfig{
++		Enable:    true,
++		StartTime: "23:00",
++		StopTime:  "06:00",
++		Days:      []int{0, 1, 2, 3, 4, 5, 6},
++	}
++	if err := downloader.PutConfig(cfg); err != nil {
++		t.Fatal(err)
++	}
++
++	taskID, err := downloader.CreateDirect(&base.Request{URL: "generation://early-alarm"}, &base.Options{
++		Path: t.TempDir(),
++		Name: "early.bin",
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	task := downloader.GetTask(taskID)
++
++	// Start alarm delivered 500ms early (22:59:59.500) must still start the task.
++	mu.Lock()
++	clock = time.Date(2026, 5, 4, 22, 59, 59, 500_000_000, time.UTC)
++	mu.Unlock()
++	if err := downloader.SyncSchedule(ScheduleTriggerStart); err != nil {
++		t.Fatal(err)
++	}
++	waitUntil(t, 2*time.Second, func() bool {
++		return downloader.taskStatus(task) == base.DownloadStatusRunning
++	}, "expected slightly early start alarm to start task")
++
++	// Stop alarm delivered 500ms early (05:59:59.500) must still pause the task.
++	mu.Lock()
++	clock = time.Date(2026, 5, 5, 5, 59, 59, 500_000_000, time.UTC)
++	mu.Unlock()
++	if err := downloader.SyncSchedule(ScheduleTriggerStop); err != nil {
++		t.Fatal(err)
++	}
++	waitUntil(t, 2*time.Second, func() bool {
++		return downloader.taskStatus(task) == base.DownloadStatusPause
++	}, "expected slightly early stop alarm to pause task")
++}
+diff --git a/pkg/rest/api.go b/pkg/rest/api.go
+index 085471c..fcd0938 100644
+--- a/pkg/rest/api.go
++++ b/pkg/rest/api.go
+@@ -405,23 +405,3 @@ func TestWebhook(w http.ResponseWriter, r *http.Request) {
+ 	}
+ }
+ 
+-
+-func SyncSchedule(w http.ResponseWriter, r *http.Request) {
+-	var req struct {
+-		Trigger string `json:"trigger"`
+-	}
+-	if r.Body != nil && r.ContentLength > 0 {
+-		if !ReadJson(r, w, &req) {
+-			return
+-		}
+-	}
+-	trigger := req.Trigger
+-	if trigger == "" {
+-		trigger = r.URL.Query().Get("trigger")
+-	}
+-	if err := Downloader.SyncSchedule(trigger); err != nil {
+-		WriteJson(w, model.NewErrorResult(err.Error()))
+-		return
+-	}
+-	WriteJson(w, model.NewNilResult())
+-}
+diff --git a/ui/flutter/android/app/src/main/AndroidManifest.xml b/ui/flutter/android/app/src/main/AndroidManifest.xml
+index 39da1f5..14c7743 100644
+--- a/ui/flutter/android/app/src/main/AndroidManifest.xml
++++ b/ui/flutter/android/app/src/main/AndroidManifest.xml
+@@ -118,6 +118,10 @@
+             android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
+             android:exported="false"
+             android:foregroundServiceType="dataSync" />
++        <service
++            android:name=".ScheduleDownloadService"
++            android:exported="false"
++            android:foregroundServiceType="dataSync" />
+         <service
+             android:name=".ScheduleJobService"
+             android:exported="false"
+diff --git a/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/DownloadScheduleManager.kt b/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/DownloadScheduleManager.kt
+index c961c93..45f46ac 100644
+--- a/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/DownloadScheduleManager.kt
++++ b/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/DownloadScheduleManager.kt
+@@ -66,6 +66,9 @@ object DownloadScheduleManager {
+             .putString(KEY_STOP_TIME, stopTime.ifBlank { "06:00" })
+             .putString(KEY_DAYS, normalizedDays.toString())
+             .commit()
++        if (!enable) {
++            ScheduleDownloadService.stop(context.applicationContext)
++        }
+         scheduleNext(context.applicationContext)
+     }
+ 
+@@ -193,7 +196,12 @@ object DownloadScheduleManager {
+         try {
+             ensureLibgopeedStartedAndSync(appContext, trigger)
+         } finally {
+-            scheduleNext(appContext)
++            val nextNow = if (trigger == TRIGGER_START || trigger == TRIGGER_STOP) {
++                System.currentTimeMillis() + 15_000L
++            } else {
++                System.currentTimeMillis()
++            }
++            scheduleNext(appContext, nextNow)
+         }
+     }
+ 
+diff --git a/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/ScheduleAlarmReceiver.kt b/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/ScheduleAlarmReceiver.kt
+index 1ccb92e..998fe26 100644
+--- a/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/ScheduleAlarmReceiver.kt
++++ b/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/ScheduleAlarmReceiver.kt
+@@ -12,6 +12,15 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
+         val trigger = intent.getStringExtra(DownloadScheduleManager.EXTRA_TRIGGER)
+             ?: DownloadScheduleManager.TRIGGER_RECONCILE
+ 
++        if (trigger == DownloadScheduleManager.TRIGGER_START) {
++            try {
++                ScheduleDownloadService.start(appContext, trigger)
++                return
++            } catch (_: Exception) {
++                // Fall back to executing inside the receiver if Android blocks FGS start.
++            }
++        }
++
+         val pendingResult = goAsync()
+         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+         val wakeLock = powerManager?.newWakeLock(
+@@ -25,8 +34,8 @@ class ScheduleAlarmReceiver : BroadcastReceiver() {
+         DownloadScheduleManager.runAsync {
+             try {
+                 DownloadScheduleManager.executeScheduleTrigger(appContext, trigger)
+-                if (trigger == DownloadScheduleManager.TRIGGER_START) {
+-                    DownloadScheduleManager.enqueueJob(appContext, trigger)
++                if (trigger == DownloadScheduleManager.TRIGGER_STOP) {
++                    ScheduleDownloadService.stop(appContext)
+                 }
+             } finally {
+                 try {
+diff --git a/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/ScheduleDownloadService.kt b/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/ScheduleDownloadService.kt
+new file mode 100644
+index 0000000..36d6328
+--- /dev/null
++++ b/ui/flutter/android/app/src/main/kotlin/com/gopeed/gopeed/ScheduleDownloadService.kt
+@@ -0,0 +1,132 @@
++package com.gopeed.gopeed
++
++import android.app.Notification
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.app.Service
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ServiceInfo
++import android.os.Build
++import android.os.IBinder
++
++/**
++ * Foreground service used when a scheduled download window opens in the background.
++ * Keeps the Android process alive under Doze/background restrictions while Libgopeed
++ * runs scheduled downloads, and stops when the stop window fires or scheduling is disabled.
++ */
++class ScheduleDownloadService : Service() {
++    override fun onBind(intent: Intent?): IBinder? = null
++
++    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++        if (intent?.action == ACTION_STOP) {
++            stopSelf()
++            return START_NOT_STICKY
++        }
++
++        val trigger = intent?.getStringExtra(DownloadScheduleManager.EXTRA_TRIGGER)
++            ?: DownloadScheduleManager.TRIGGER_START
++
++        promoteToForeground()
++
++        val appContext = applicationContext
++        DownloadScheduleManager.runAsync {
++            DownloadScheduleManager.executeScheduleTrigger(appContext, trigger)
++        }
++
++        return START_NOT_STICKY
++    }
++
++    override fun onTimeout(startId: Int, fgsType: Int) {
++        // Android 15+ enforces a 6-hour limit on dataSync foreground services.
++        // Stop cleanly to avoid RemoteServiceException.
++        stopSelf()
++    }
++
++    private fun promoteToForeground() {
++        ensureNotificationChannel()
++        val notification = buildNotification()
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            startForeground(
++                NOTIFICATION_ID,
++                notification,
++                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
++            )
++        } else {
++            startForeground(NOTIFICATION_ID, notification)
++        }
++    }
++
++    private fun ensureNotificationChannel() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
++        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
++        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
++        val channel = NotificationChannel(
++            CHANNEL_ID,
++            "Scheduled Downloads",
++            NotificationManager.IMPORTANCE_LOW,
++        ).apply {
++            setShowBadge(false)
++        }
++        manager.createNotificationChannel(channel)
++    }
++
++    private fun buildNotification(): Notification {
++        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
++            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
++        }
++        val contentIntent = launchIntent?.let {
++            PendingIntent.getActivity(
++                this,
++                0,
++                it,
++                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
++            )
++        }
++
++        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            Notification.Builder(this, CHANNEL_ID)
++        } else {
++            @Suppress("DEPRECATION")
++            Notification.Builder(this)
++        }
++
++        builder
++            .setContentTitle("Gopeed")
++            .setContentText("Scheduled downloads active")
++            .setSmallIcon(applicationInfo.icon)
++            .setOngoing(true)
++
++        if (contentIntent != null) {
++            builder.setContentIntent(contentIntent)
++        }
++
++        return builder.build()
++    }
++
++    companion object {
++        private const val CHANNEL_ID = "gopeed_schedule_service"
++        private const val NOTIFICATION_ID = 4203
++        private const val ACTION_START = "com.gopeed.gopeed.ACTION_START_SCHEDULE_SERVICE"
++        private const val ACTION_STOP = "com.gopeed.gopeed.ACTION_STOP_SCHEDULE_SERVICE"
++
++        fun start(context: Context, trigger: String) {
++            val appContext = context.applicationContext
++            val intent = Intent(appContext, ScheduleDownloadService::class.java).apply {
++                action = ACTION_START
++                putExtra(DownloadScheduleManager.EXTRA_TRIGGER, trigger)
++            }
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++                appContext.startForegroundService(intent)
++            } else {
++                appContext.startService(intent)
++            }
++        }
++
++        fun stop(context: Context) {
++            val appContext = context.applicationContext
++            appContext.stopService(Intent(appContext, ScheduleDownloadService::class.java))
++        }
++    }
++}
